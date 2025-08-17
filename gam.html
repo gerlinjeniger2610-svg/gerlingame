@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Makeup Runner</title>
+<style>
+  :root {
+    --ui: #0f172a;
+    --accent: #ff4d8d;
+    --accent-2: #ffd1e3;
+    --bg: #f8fafc;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: linear-gradient(#cbe7ff, #e9f4ff 40%, #fff 40%);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji","Segoe UI Emoji";
+    color: var(--ui);
+    overflow: hidden;
+  }
+  .wrap {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    gap: 10px;
+    padding: 10px;
+  }
+  #gameCanvas {
+    background:
+      linear-gradient(#bfe6ff, #e6f4ff 50%, #d0e8ff 50%, #c9e3ff 55%, #b8ddff 55%) no-repeat;
+    border-radius: 14px;
+    box-shadow: 0 10px 30px rgba(2,12,27,.15);
+    touch-action: none; /* we'll handle touches */
+  }
+  .hud {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 14px;
+    padding: 8px 14px;
+    background: rgba(255,255,255,.85);
+    border: 1px solid rgba(0,0,0,.06);
+    backdrop-filter: blur(6px);
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .hud span b { color: var(--accent); }
+  .btnrow {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    width: min(560px, 92vw);
+    margin-top: 6px;
+  }
+  button {
+    font: 700 16px/1.2 system-ui, sans-serif;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 0;
+    background: #ffffff;
+    box-shadow: 0 6px 16px rgba(2,12,27,.12);
+    cursor: pointer;
+  }
+  button:active { transform: translateY(1px); }
+  .primary {
+    background: var(--accent);
+    color: white;
+  }
+  .legend {
+    font-size: 12px;
+    opacity: .7;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud" id="hud">
+      <span>Score: <b id="score">0</b></span>
+      <span>Products: <b id="products">0</b></span>
+      <span>Speed: <b id="speed">1.0x</b></span>
+    </div>
+    <canvas id="gameCanvas" width="480" height="720" aria-label="Makeup Runner"></canvas>
+    <div class="btnrow">
+      <button id="leftBtn" title="Move Left">⬅️</button>
+      <button id="jumpBtn" class="primary" title="Jump">🦘 Jump</button>
+      <button id="rightBtn" title="Move Right">➡️</button>
+    </div>
+    <div class="legend">
+      Desktop: ← / → to switch lanes, SPACE / ↑ to jump. &nbsp;|&nbsp;
+      Mobile: use the buttons above. &nbsp; Press R to restart.
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // HUD
+  const scoreEl = document.getElementById('score');
+  const prodEl  = document.getElementById('products');
+  const speedEl = document.getElementById('speed');
+
+  // Controls
+  document.getElementById('leftBtn').addEventListener('click', () => lane(-1));
+  document.getElementById('rightBtn').addEventListener('click', () => lane(+1));
+  document.getElementById('jumpBtn').addEventListener('click', jump);
+
+  // Basic world
+  const W = canvas.width, H = canvas.height;
+  const lanes = [W*0.2, W*0.5, W*0.8];
+  const groundY = H * 0.82;
+  const laneW = W * 0.25;
+
+  // Player / Dog
+  const player = {
+    lane: 1,
+    x: lanes[1],
+    y: groundY,
+    vy: 0,
+    w: 38,
+    h: 58,
+    jumping: false,
+    onGround: true,
+    tint: '#ff6aa6'
+  };
+  const dog = {
+    lane: 1,
+    x: lanes[1],
+    y: groundY,
+    w: 34,
+    h: 28,
+    bob: 0
+  };
+
+  // Game state
+  let running = true;
+  let score = 0;
+  let products = 0;
+  let speed = 6;               // world scroll speed (px / frame at 60fps-ish)
+  let speedMultiplier = 1.0;   // displayed multiplier
+  let spawnTimerObs = 0;
+  let spawnTimerProd = 0;
+  let time = 0;
+  const gravity = 0.9;
+  const jumpVel = -16;
+
+  const obstacles = []; // {lane, y, w,h}
+  const pickups  = []; // {lane, y, type:'lipstick'|'nail'|'lotion', emoji}
+
+  // Util
+  function lane(dir) {
+    const old = player.lane;
+    player.lane = Math.max(0, Math.min(2, player.lane + dir));
+    if (player.lane !== old) {
+      player.x = lanes[player.lane];
+      dog.lane = player.lane; // dog follows lane instantly (cute!)
+    }
+  }
+
+  function jump() {
+    if (player.onGround) {
+      player.vy = jumpVel;
+      player.jumping = true;
+      player.onGround = false;
+    }
+  }
+
+  // Input
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') lane(-1);
+    else if (e.key === 'ArrowRight') lane(+1);
+    else if (e.key === ' ' || e.key === 'ArrowUp') jump();
+    else if (e.key.toLowerCase() === 'r') reset();
+    else if (e.key.toLowerCase() === 'p') running = !running;
+  }, {passive:true});
+
+  // Touch swipe (optional)
+  let touchStart = null;
+  canvas.addEventListener('pointerdown', e => touchStart = {x:e.clientX,y:e.clientY,time:performance.now()});
+  canvas.addEventListener('pointerup', e => {
+    if (!touchStart) return;
+    const dx = e.clientX - touchStart.x, dy = e.clientY - touchStart.y;
+    const adx = Math.abs(dx), ady = Math.abs(dy);
+    if (Math.max(adx, ady) < 20) jump();
+    else if (adx > ady) lane(dx < 0 ? -1 : +1);
+    else if (dy < 0) jump();
+    touchStart = null;
+  });
+
+  // Spawning logic
+  function maybeSpawn(dt) {
+    spawnTimerObs -= dt;
+    spawnTimerProd -= dt;
+
+    const baseObsGap = 750;    // ms between obstacles (base)
+    const baseProdGap = 450;   // ms between products (base)
+    const diff = Math.min(2.5, 1 + time / 60000); // ramps over 60+ sec
+
+    if (spawnTimerObs <= 0) {
+      spawnTimerObs = baseObsGap / diff * (0.6 + Math.random()*0.8);
+      obstacles.push({
+        lane: (Math.random()*3)|0,
+        y: -60,
+        w: laneW*0.5,
+        h: 26 + Math.random()*10
+      });
+    }
+    if (spawnTimerProd <= 0) {
+      spawnTimerProd = baseProdGap / diff * (0.6 + Math.random()*0.8);
+      const types = [
+        {type:'lipstick', emoji:'💄'},
+        {type:'nail',     emoji:'💅'},
+        {type:'lotion',   emoji:'🧴'}
+      ];
+      const t = types[(Math.random()*types.length)|0];
+      pickups.push({
+        lane: (Math.random()*3)|0,
+        y: -40,
+        ...t
+      });
+    }
+  }
+
+  // Drawing helpers
+  function drawBackground(scroll) {
+    // Sky already from body gradient. Draw parallax city + trees + road lanes.
+    // distant skyline
+    ctx.fillStyle = '#a7c8e8';
+    for (let i=0;i<8;i++){
+      const x = ((i*140 - (scroll*0.2)%140) + W) % (W+140) - 140;
+      const bH = 80 + (i%3)*20;
+      ctx.fillRect(x, H*0.28-bH, 100, bH);
+    }
+    // mid trees
+    ctx.fillStyle = '#6bbf6b';
+    for (let i=0;i<10;i++){
+      const x = ((i*100 - (scroll*0.5)%100) + W) % (W+100) - 100;
+      ctx.beginPath();
+      ctx.ellipse(x+50, H*0.45, 26, 16, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+    // road
+    ctx.fillStyle = '#4b5563';
+    ctx.fillRect(0, H*0.5, W, H*0.5);
+    // lane markers
+    ctx.setLineDash([20, 20]);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#ececec';
+    for (let i=0;i<2;i++){
+      const x = (lanes[i] + lanes[i+1]) * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, H*0.5);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
+  function drawRunner() {
+    const {x,w,h,y} = player;
+    // shadow
+    const shadowScale = player.onGround ? 1 : 0.6;
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath();
+    ctx.ellipse(x, groundY+10, (w*0.6)*shadowScale, 8*shadowScale, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // body
+    ctx.fillStyle = player.tint;
+    ctx.fillRect(x - w/2, y - h, w, h); // torso
+
+    // head
+    ctx.fillStyle = '#ffd6d9';
+    ctx.beginPath();
+    ctx.arc(x, y - h - 14, 13, 0, Math.PI*2);
+    ctx.fill();
+    // hair (ponytail)
+    ctx.fillStyle = '#5b3a29';
+    ctx.beginPath();
+    ctx.arc(x-6, y - h - 16, 12, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillRect(x+6, y - h - 18, 14, 8);
+
+    // legs (simple run cycle)
+    const t = time*0.02;
+    const legSwing = Math.sin(t*10) * 10;
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    // left
+    drawLine(x-6, y-10, x-6, y+legSwing);
+    // right
+    drawLine(x+6, y-10, x+6, y-legSwing);
+    // arms
+    ctx.strokeStyle = '#ffb3c9';
+    drawLine(x-12, y-h+16, x-12, y-h+36 + Math.sin(t*12)*6);
+    drawLine(x+12, y-h+16, x+12, y-h+36 + Math.cos(t*12)*6);
+
+    // little heart logo
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(x-6, y-h+16, 4, 0, Math.PI*2);
+    ctx.arc(x+0, y-h+16, 4, 0, Math.PI*2);
+    ctx.moveTo(x-10, y-h+18);
+    ctx.lineTo(x-3, y-h+28);
+    ctx.lineTo(x+4, y-h+18);
+    ctx.fill();
+  }
+  function drawDog() {
+    // follow slightly behind in same lane, with bob
+    const targetX = lanes[dog.lane] - 46;
+    dog.x += (targetX - dog.x) * 0.25;
+    const t = time*0.03;
+    dog.bob = Math.sin(t*10) * 3;
+
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(dog.x, groundY+10, 18, 6, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // body
+    ctx.fillStyle = '#8b5e3c';
+    ctx.fillRect(dog.x-16, groundY-20+dog.bob, 32, 18);
+    // head
+    ctx.beginPath();
+    ctx.arc(dog.x+18, groundY-20+dog.bob, 10, 0, Math.PI*2);
+    ctx.fill();
+    // ear
+    ctx.fillStyle = '#6f4b2e';
+    ctx.fillRect(dog.x+12, groundY-30+dog.bob, 6, 10);
+    // collar
+    ctx.fillStyle = '#ff4d8d';
+    ctx.fillRect(dog.x+10, groundY-14+dog.bob, 16, 3);
+    // tail wag
+    ctx.strokeStyle = '#6f4b2e';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    const wag = Math.sin(t*18) * 8;
+    drawLine(dog.x-18, groundY-18+dog.bob, dog.x-28, groundY-24+dog.bob + wag*0.1);
+  }
+
+  function drawObstacle(o) {
+    const x = lanes[o.lane];
+    ctx.fillStyle = '#2f3b46';
+    ctx.fillRect(x - o.w/2, o.y, o.w, o.h);
+    // hazard stripe
+    ctx.fillStyle = '#ffd166';
+    ctx.fillRect(x - o.w/2, o.y+o.h*0.35, o.w, 6);
+  }
+
+  function drawPickup(p) {
+    const x = lanes[p.lane];
+    ctx.font = '32px system-ui, emoji';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(p.emoji, x, p.y);
+  }
+
+  function drawLine(x1,y1,x2,y2) {
+    ctx.beginPath();
+    ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  }
+
+  // Collision
+  function aabbCollision(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx+bw && ax+aw > bx && ay < by+bh && ay+ah > by;
+  }
+
+  // Reset
+  function reset() {
+    obstacles.length = 0;
+    pickups.length = 0;
+    score = 0;
+    products = 0;
+    speed = 6;
+    speedMultiplier = 1.0;
+    spawnTimerObs = 0;
+    spawnTimerProd = 0;
+    time = 0;
+    player.lane = 1;
+    player.x = lanes[1];
+    player.y = groundY;
+    player.vy = 0;
+    player.onGround = true;
+    player.jumping = false;
+    dog.lane = 1;
+    running = true;
+    flash('Ready! Collect the makeup and dodge obstacles 💄');
+  }
+
+  // Effects
+  let flashMsg = '';
+  let flashTimer = 0;
+  function flash(msg) { flashMsg = msg; flashTimer = 1500; }
+
+  // Main loop
+  let last = performance.now();
+  let scroll = 0;
+
+  function loop(now) {
+    const dt = Math.min(50, now - last); // clamp to avoid jumps
+    last = now;
+    if (running) {
+      update(dt);
+      render();
+    } else {
+      render(); // render paused/gameover frame with overlay
+    }
+    requestAnimationFrame(loop);
+  }
+
+  function update(dt) {
+    time += dt;
+
+    // difficulty ramp
+    const ramp = 1 + Math.min(1.8, time / 70000); // up to ~2.8x over ~70s
+    speed = 6 * ramp;
+    speedMultiplier = (speed / 6).toFixed(1);
+
+    // spawn
+    maybeSpawn(dt);
+
+    // move obstacles/pickups downward
+    const dy = speed * (dt/16.6667);
+    scroll += dy;
+
+    for (const o of obstacles) o.y += dy;
+    for (const p of pickups) p.y += dy;
+
+    // cleanup out of screen
+    while (obstacles.length && obstacles[0].y > H+80) obstacles.shift();
+    while (pickups.length && pickups[0].y > H+80) pickups.shift();
+
+    // player physics
+    player.vy += gravity;
+    player.y += player.vy;
+    if (player.y >= groundY) {
+      player.y = groundY;
+      player.vy = 0;
+      player.onGround = true;
+      player.jumping = false;
+    } else {
+      player.onGround = false;
+    }
+
+    // collisions
+    const px = player.x - player.w/2, py = player.y - player.h, pw = player.w, ph = player.h;
+
+    // obstacles (game over on hit)
+    for (const o of obstacles) {
+      const ox = lanes[o.lane] - o.w/2, oy = o.y, ow=o.w, oh=o.h;
+      if (aabbCollision(px, py, pw, ph, ox, oy, ow, oh)) {
+        running = false;
+        flash('Game Over! Press R to Restart');
+      }
+    }
+
+    // pickups (collect)
+    for (let i=pickups.length-1; i>=0; i--){
+      const p = pickups[i];
+      const pwc = 28, phc = 28;
+      const ox = lanes[p.lane] - pwc/2, oy = p.y;
+      if (aabbCollision(px, py, pw, ph, ox, oy, pwc, phc)) {
+        products++;
+        score += 50;
+        pickups.splice(i,1);
+        flash('Nice! +1 product');
+      }
+    }
+
+    // scoring by survival
+    score += Math.floor(0.06 * dt * speedMultiplier);
+
+    // update HUD
+    scoreEl.textContent = score.toString();
+    prodEl.textContent = products.toString();
+    speedEl.textContent = speedMultiplier + 'x';
+    if (flashTimer > 0) flashTimer -= dt;
+  }
+
+  function render() {
+    ctx.clearRect(0,0,W,H);
+    drawBackground(scroll);
+
+    // decorative moving road tiles
+    ctx.fillStyle = '#5f6b76';
+    const tileH = 24, gap = 80;
+    for (let y = -tileH; y < H; y += gap) {
+      const yy = (y + H - (scroll % gap)) % H;
+      ctx.fillRect(30, yy, W-60, tileH*0.25);
+    }
+
+    // draw objects
+    for (const o of obstacles) drawObstacle(o);
+    for (const p of pickups) drawPickup(p);
+
+    drawDog();
+    drawRunner();
+
+    // overlays
+    if (!running) {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 32px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over!', W/2, H/2 - 40);
+      ctx.font = '18px system-ui, sans-serif';
+      ctx.fillText('Press R to restart', W/2, H/2);
+      ctx.fillText('Tip: Jump (Space/↑) and switch lanes (←/→)', W/2, H/2 + 28);
+    }
+
+    if (flashTimer > 0) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, flashTimer / 600));
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = 2;
+      const msg = flashMsg;
+      ctx.font = 'bold 18px system-ui, sans-serif';
+      const tw = ctx.measureText(msg).width + 24;
+      const bx = W/2 - tw/2, by = 20, bh = 34;
+      ctx.fillRect(bx, by, tw, bh);
+      ctx.strokeRect(bx, by, tw, bh);
+      ctx.fillStyle = '#111';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(msg, W/2, by + bh/2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Kick off
+  reset();
+  requestAnimationFrame(loop);
+
+  // Resize handling: scale canvas to fit while preserving aspect
+  function fit() {
+    const maxW = Math.min(560, window.innerWidth - 20);
+    const ratio = H / W;
+    const cssW = maxW;
+    const cssH = cssW * ratio;
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+  }
+  window.addEventListener('resize', fit, {passive:true});
+  fit();
+
+})();
+</script>
+</body>
+</html>
